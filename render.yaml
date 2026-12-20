@@ -7,10 +7,9 @@ services:
     startCommand: node server.js
     healthCheckPath: /healthz
     envVars:
+      # 資料庫網址在 Render 後台手動設定（目前用 Neon）；換資料庫時另外加 OLD_DATABASE_URL 會自動搬資料
       - key: DATABASE_URL
-        fromDatabase:
-          name: niuniu-db
-          property: connectionString
+        sync: false
       - key: ADMIN_USER
         value: admin
       - key: ADMIN_PASSWORD

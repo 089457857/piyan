@@ -18,15 +18,38 @@ let S = { users: {}, sessions: {}, requests: {}, ledger: [], tables: {}, history
 let pool = null;
 const FILE = path.join(__dirname, 'data.json');
 
+// ---------------- 換資料庫（例如從 Render 搬到 Neon）----------------
+// Neon 的網址帶 sslmode、channel_binding 參數：先拿掉，再自己設定加密連線，避免 pg 套件版本不同而連不上
+function pgConf(url) {
+  const u = new URL(url); const tls = /render\.com|neon\.tech/.test(u.hostname) || u.searchParams.has('sslmode');
+  u.searchParams.delete('sslmode'); u.searchParams.delete('channel_binding');
+  return { connectionString: u.toString(), ssl: tls ? { rejectUnauthorized: false } : false };
+}
+// 有設定 OLD_DATABASE_URL：啟動時把這個遊戲的資料從舊資料庫複製到新資料庫（新資料庫已經有了就不動）
+// 搬失敗就停止啟動：Render 會繼續跑舊版本、用舊資料庫，資料不會被空白存檔蓋掉
+async function migrateOld(keys) {
+  const OLD = process.env.OLD_DATABASE_URL || '';
+  if (!OLD || OLD === DATABASE_URL) return;
+  const { Pool } = require('pg'); const old = new Pool(pgConf(OLD));
+  try {
+    for (const k of keys) {
+      const have = await pool.query('SELECT 1 FROM kv WHERE k=$1', [k]);
+      if (have.rows.length) { console.log(`新資料庫已經有「${k}」，不用搬`); continue; }
+      const r = await old.query('SELECT v FROM kv WHERE k=$1', [k]);
+      if (!r.rows[0]) { console.log(`舊資料庫沒有「${k}」`); continue; }
+      await pool.query('INSERT INTO kv (k, v) VALUES ($1, $2) ON CONFLICT (k) DO NOTHING', [k, JSON.stringify(r.rows[0].v)]);
+      console.log(`已從舊資料庫搬過來：「${k}」`);
+    }
+  } catch (e) { console.error('從舊資料庫搬資料失敗：' + e.message); await old.end().catch(() => {}); process.exit(1); }
+  await old.end().catch(() => {});
+}
 async function load() {
   if (DATABASE_URL) {
     const { Pool } = require('pg');
-    pool = new Pool({
-      connectionString: DATABASE_URL,
-      ssl: /render\.com|sslmode=require/.test(DATABASE_URL) ? { rejectUnauthorized: false } : false,
-    });
+    pool = new Pool(pgConf(DATABASE_URL));
     // 兩個遊戲共用資料庫，同時啟動時可能一起建立資料表：撞到「已經存在」就當作成功
     try { await pool.query('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v JSONB NOT NULL)'); } catch (e) { if (!['23505', '42P07'].includes(e.code)) throw e; }
+    await migrateOld(['state']);
     const r = await pool.query("SELECT v FROM kv WHERE k='state'");
     if (r.rows[0]) S = Object.assign(S, r.rows[0].v);
     console.log('已連上 Postgres 資料庫');
